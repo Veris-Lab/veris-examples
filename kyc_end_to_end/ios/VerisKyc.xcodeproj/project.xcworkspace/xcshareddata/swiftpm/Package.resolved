@@ -1,0 +1,24 @@
+{
+  "originHash" : "61ab95e054d2ed3fafcb62d013be6ff3e43d47893f171f98cca04ffcaf5f40f4",
+  "pins" : [
+    {
+      "identity" : "veris-capture-ios-sdk",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Veris-Lab/veris-capture-ios-sdk",
+      "state" : {
+        "revision" : "300a774f680d05ec4f10fe7c1d66c57f5a67547b",
+        "version" : "1.4.0"
+      }
+    },
+    {
+      "identity" : "veris-scan-ios-sdk",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Veris-Lab/veris-scan-ios-sdk",
+      "state" : {
+        "revision" : "c0c2216afb0856dc79cbadc5696f73e07c48330f",
+        "version" : "1.4.0"
+      }
+    }
+  ],
+  "version" : 3
+}

@@ -1,0 +1,13 @@
+node_modules/
+.env
+build/
+.gradle/
+.kotlin/
+local.properties
+Pods/
+.dart_tool/
+.idea/
+*.iml
+xcuserdata/
+.DS_Store
+flutter_*.log

@@ -1,0 +1,69 @@
+// Closed-source publishing guard, applied by veris-capture-sdk and veris-scan-sdk.
+//
+// - The sources and javadoc jars Maven Central requires are stubs (a README only).
+//   Never use withSourcesJar(): 1.3.0 shipped the full engine source that way.
+// - verifyReleasePackaging fails the build if the release AAR or either jar carries
+//   source code, a plain model, an R8 mapping file or debug symbols. Every publish task
+//   depends on it, so a leak cannot be published by accident.
+import java.util.zip.ZipFile
+
+def stubReadme = file("$projectDir/../gradle/stub-docs/README.md")
+
+tasks.register('sourcesStubJar', Jar) {
+    archiveClassifier.set('sources')
+    from(stubReadme)
+}
+tasks.register('javadocStubJar', Jar) {
+    archiveClassifier.set('javadoc')
+    from(stubReadme)
+}
+
+tasks.register('verifyReleasePackaging') {
+    dependsOn 'assembleRelease', 'sourcesStubJar', 'javadocStubJar'
+    doLast {
+        def problems = []
+        if ((project.findProperty('VERIS_SCAN_ACCEPT_UNSIGNED') ?: 'false').toBoolean()) problems << 'built to accept unsigned licence answers (VERIS_SCAN_ACCEPT_UNSIGNED)'
+        def check = { File f, Closure<Boolean> bad, String what ->
+            new ZipFile(f).withCloseable { z ->
+                z.entries().each { e -> if (bad(e.name)) problems << "${f.name}: ${what} ${e.name}" }
+            }
+        }
+        def srcExt = ~/(?i).*\.(kt|java|kts|swift)$/
+        def aar = layout.buildDirectory.file("outputs/aar/${project.name}-release.aar").get().asFile
+        if (!aar.exists()) throw new GradleException("release AAR missing: ${aar}")
+        check(aar, { n -> n ==~ srcExt }, 'source file')
+        check(aar, { n -> n ==~ /(?i).*\.(onnx|ort|tflite)$/ }, 'plain model')
+        check(aar, { n -> n ==~ /(?i).*(mapping\.txt|seeds\.txt|usage\.txt|\.dSYM.*)$/ }, 'R8/debug output')
+        // classes.jar inside the AAR must not carry sources either
+        new ZipFile(aar).withCloseable { z ->
+            def cj = z.getEntry('classes.jar')
+            if (cj != null) {
+                def tmp = File.createTempFile('classes', '.jar'); tmp.deleteOnExit()
+                tmp.bytes = z.getInputStream(cj).bytes
+                check(tmp, { n -> n ==~ srcExt }, 'source file in classes.jar')
+                def hidden = project.ext.has('mustStayHidden') ? project.ext.mustStayHidden : []
+                // What an app reads from a result must not be of a type whose name was scrambled.
+                if (project.ext.has('publicResults')) {
+                    def out = new StringBuilder(), err = new StringBuilder()
+                    def p = (["${System.getProperty('java.home')}/bin/javap", '-cp', tmp.path] + project.ext.publicResults).execute()
+                    p.waitForProcessOutput(out, err)
+                    if (p.exitValue() != 0) problems << "public result types missing: ${err.toString().trim()}"
+                    out.toString().readLines().findAll { it =~ / get\w+\(\)/ && it.contains('.internal.') }.each { problems << "scrambled type in a public result: ${it.trim()}" }
+                }
+                if (hidden) new ZipFile(tmp).withCloseable { c -> c.entries().findAll { it.name.endsWith('.class') }.each { e ->
+                    def text = new String(c.getInputStream(e).bytes, 'ISO-8859-1')
+                    hidden.each { w -> if (text.contains(w)) problems << "${e.name}: readable data (${w})" } } }
+            }
+        }
+        [tasks.named('sourcesStubJar').get(), tasks.named('javadocStubJar').get()].each { t ->
+            def jar = t.archiveFile.get().asFile
+            check(jar, { n -> !(n in ['META-INF/', 'META-INF/MANIFEST.MF', 'README.md']) }, 'unexpected entry')
+        }
+        if (problems) throw new GradleException("Release packaging check failed:\n  " + problems.join('\n  '))
+        logger.lifecycle("verifyReleasePackaging: ${aar.name} and stub jars are clean")
+    }
+}
+
+afterEvaluate {
+    tasks.matching { it.name.startsWith('publish') }.configureEach { it.dependsOn 'verifyReleasePackaging' }
+}

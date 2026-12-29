@@ -1,0 +1,47 @@
+// Encrypts src/tables/*.txt into a generated Kotlin file, SealedTables, that Tables.kt opens while the app runs. Whoever takes the
+// SDK apart finds neither the lists nor their names. The same input always gives the same output, so builds stay repeatable.
+import java.security.MessageDigest
+import java.util.zip.Deflater
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+// Tables.weights
+def weights = '373373373373'
+
+/** The salt, and each file by name with its sealed text. */
+def seal = { File from ->
+    def sha = { byte[] b -> MessageDigest.getInstance('SHA-256').digest(b) }
+    def files = from.listFiles().findAll { it.name.endsWith('.txt') }.sort { it.name }
+    def salt = sha(files.collect { it.text }.join('\n').getBytes('UTF-8')).encodeHex().toString().take(24)
+    def key = sha("$salt|$weights".toString().getBytes('UTF-8'))
+    [salt: salt, tables: files.collectEntries { f ->
+        def raw = f.getBytes(); def z = new Deflater(9); z.setInput(raw); z.finish()
+        def buf = new byte[raw.length + 100]; def n = z.deflate(buf); z.end()
+        def iv = Arrays.copyOf(sha((salt + f.name).getBytes('UTF-8')), 12)
+        def c = Cipher.getInstance('AES/GCM/NoPadding'); c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, 'AES'), new GCMParameterSpec(128, iv))
+        def sealed = iv.encodeHex().toString() + c.doFinal(buf, 0, n).encodeHex().toString()
+        if (sealed.length() > 65000) throw new GradleException("${f.name} is too long for one constant: split it")
+        [(f.name - '.txt'): sealed]
+    }]
+}
+
+def sealTables = tasks.register('sealTables') {
+    def from = file("$projectDir/src/tables")
+    def to = layout.buildDirectory.dir('generated/sealed/kotlin').get().asFile
+    inputs.dir(from); outputs.dir(to)
+    doLast {
+        def s = seal(from); def rows = s.tables.collect { k, v -> "    const val $k = \"$v\"" }
+        new File(to, 'SealedTables.kt').with { it.parentFile.mkdirs(); it.text = "package com.veris.scan.sdk.engine.reading\n\n// Made by gradle/seal-tables.gradle.\ninternal object SealedTables {\n    const val salt = \"${s.salt}\"\n${rows.join('\n')}\n}\n" }
+    }
+}
+kotlin.sourceSets.main.kotlin.srcDir(sealTables)
+
+// Run by hand after changing a list, so that the iPhone SDK reads by the same ones: ./gradlew :veris-scan-sdk:sealTablesForIos
+tasks.register('sealTablesForIos') {
+    def from = file("$projectDir/src/tables"); def to = file("$rootDir/../ios/VerisScan/Sources/VerisScanSDK/Reading/SealedTables.swift")
+    doLast {
+        def s = seal(from); def rows = s.tables.collect { k, v -> "    static let $k = \"$v\"" }
+        to.text = "// Made by sdk/android/gradle/seal-tables.gradle: ./gradlew :veris-scan-sdk:sealTablesForIos\nenum SealedTables {\n    static let salt = \"${s.salt}\"\n${rows.join('\n')}\n}\n"
+    }
+}
